@@ -76,6 +76,6 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --title "Typelessless $GITHUB_REF_NAME" \
-            --notes "GPUI Kit build. Assets: Windows installer and unsigned macOS app bundle (zip). macOS: right-click > Open on first launch, then grant Microphone and Accessibility permissions. Windows: the installer is unsigned, so SmartScreen may warn."
+            --notes 'GPUI Kit build. Assets: Windows installer and ad-hoc signed macOS app bundle (zip). macOS: on first launch allow the app under System Settings > Privacy & Security > Open Anyway, or run "xattr -dr com.apple.quarantine /Applications/Typelessless.app", then grant Microphone and Accessibility permissions. Windows: the installer is unsigned, so SmartScreen may warn.'
 
 

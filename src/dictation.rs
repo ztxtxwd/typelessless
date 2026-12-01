@@ -319,12 +319,33 @@ impl Dictation {
                     return;
                 }
                 let tx = self.tx.clone();
-                std::thread::spawn(move || {
+                // The macOS pasteboard is AppKit and must be touched on the
+                // main thread, so the paste runs on the foreground executor;
+                // the delays are background timers, never main-thread sleeps.
+                cx.spawn(async move |_this, cx| {
                     platform::activate_pid(pid);
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    let result = platform::paste_text(&text);
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(200))
+                        .await;
+                    log::debug!(
+                        "[paste] frontmost pid after focus restore: {} (target {pid})",
+                        platform::get_frontmost_pid()
+                    );
+                    let result = match platform::paste_text(&text) {
+                        Ok(cleanup) => {
+                            // Give the target time to read the clipboard
+                            // before the previous contents go back.
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(300))
+                                .await;
+                            platform::finish_paste(cleanup);
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    };
                     emit(&tx, AppEvent::PasteFinished(result));
-                });
+                })
+                .detach();
             }
             Err(error) => {
                 log::error!("transcription failed: {error}");

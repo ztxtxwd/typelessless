@@ -372,7 +372,10 @@ pub fn activate_pid(pid: i32) {
 }
 
 /// Inject text into the currently focused control via Unicode key events.
-pub fn paste_text(text: &str) -> Result<(), String> {
+/// Windows injects Unicode with SendInput and has nothing to restore.
+pub struct PasteCleanup;
+
+pub fn paste_text(text: &str) -> Result<PasteCleanup, String> {
     use enigo::{Enigo, Keyboard, Settings};
 
     let started = std::time::Instant::now();
@@ -395,5 +398,7 @@ pub fn paste_text(text: &str) -> Result<(), String> {
         "[paste] (unicode-keys) done in {}ms",
         started.elapsed().as_millis()
     );
-    Ok(())
+    Ok(PasteCleanup)
 }
+
+pub fn finish_paste(_cleanup: PasteCleanup) {}

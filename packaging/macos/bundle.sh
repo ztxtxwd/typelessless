@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build an unsigned Typelessless.app. Run on macOS from anywhere in the repo.
+# Build an ad-hoc signed Typelessless.app. Run on macOS from anywhere in the repo.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -19,5 +19,13 @@ chmod +x "$APP/Contents/MacOS/Typelessless"
 # Keep the bundle version in step with Cargo.toml.
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
+
+# Sign the whole bundle ad-hoc. The linker only signs the Mach-O executable, so
+# without this step the bundle has no resource seal and Gatekeeper rejects the
+# download as "damaged" instead of showing the usual unidentified-developer
+# prompt. Must be the last step: any change to the bundle breaks the seal.
+xattr -cr "$APP"
+codesign --force --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 
 echo "bundled $APP ($VERSION)"

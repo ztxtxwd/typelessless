@@ -26,9 +26,11 @@ Kit.
   instructions such as “改写成正式邮件” or “转成 bullet points”.
 - **No-speech handling**: the model calls a `report_no_speech` tool for silent
   or noise-only audio, and nothing is pasted.
-- **Focus capture/restore + Unicode injection**: the app remembers the
-  previously focused process, restores it, then injects text with Unicode key
-  events (no clipboard + Ctrl+V).
+- **Focus capture/restore + text injection**: the app remembers the previously
+  focused process, restores it, then injects the text — Unicode key events on
+  Windows, and on macOS the clipboard plus a synthetic Cmd+V (which restores the
+  previous pasteboard contents), because Chromium/Electron apps ignore Unicode
+  strings on synthetic key events.
 - **Recording pill HUD** ported from the Tauri overlay: ✕ / live waveform / ✓,
   three-dot loading state, and a shimmering “Thinking” state with progress fill.
 - **Tray icon** (Settings / Quit) and a GPUI Kit settings window.
@@ -89,7 +91,7 @@ src/
 ├── stt.rs         Doubao Responses API client (blocking), no-speech tool
 ├── platform/      OS glue: HUD presentation, settings activation, focus
 │   ├── windows.rs   Win32/DWM/accent + AttachThreadInput + enigo Unicode keys
-│   └── macos.rs     AppKit NSPanel + NSWorkspace + CGEvent Unicode keys + AX
+│   └── macos.rs     AppKit NSPanel + NSWorkspace + clipboard/Cmd+V paste + AX
 ├── hotkey.rs      Configurable global hotkey + temporary Esc registration
 ├── hud.rs         GPUI recording pill (loading / waveform / Thinking)
 ├── settings.rs    GPUI Kit settings window
@@ -148,7 +150,7 @@ system prompt. WAV payloads above 25 MB are rejected.
 
 `installer/typelessless.iss` builds a per-user Windows installer with Inno
 Setup 6. GitHub Actions (`.github/workflows/release.yml`) builds
-`dist/Typelessless-<version>-setup.exe` and an unsigned
+`dist/Typelessless-<version>-setup.exe` and an ad-hoc signed
 `dist/Typelessless-<version>-macos.zip` on `v*` tags. Locally:
 
 ```powershell
@@ -156,10 +158,15 @@ cargo build --release
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\typelessless.iss
 ```
 
-The macOS bundle (`bash packaging/macos/bundle.sh`) is unsigned and not
-notarized; Gatekeeper requires right-click → Open on first launch. Signing and
-notarization need an Apple Developer certificate, which this repository does not
-ship.
+The macOS bundle (`bash packaging/macos/bundle.sh`) is ad-hoc signed but not
+notarized, so Gatekeeper still blocks the first launch: allow it under System
+Settings → Privacy & Security → Open Anyway, or strip the quarantine flag with
+`xattr -dr com.apple.quarantine /Applications/Typelessless.app`. The bundle is
+signed as a whole (`codesign --force --sign -`) because the linker alone only
+signs the Mach-O; without a resource seal macOS reports the download as
+"damaged" rather than showing the unidentified-developer prompt. A Developer ID
+signature and notarization would remove the prompt entirely, but need an Apple
+Developer certificate, which this repository does not ship.
 
 ## Tauri reference
 

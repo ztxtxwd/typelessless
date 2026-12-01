@@ -146,7 +146,7 @@ impl HudView {
         self.level = None;
         self.loading_started = Instant::now();
         self.loading_phase = 0.0;
-        self.show_window();
+        self.show_window(cx);
         self.ensure_animation(cx);
         cx.notify();
     }
@@ -158,7 +158,7 @@ impl HudView {
         self.started_at = Instant::now();
         self.progress = 0.0;
         self.bar_heights = [2.0; BAR_COUNT];
-        self.show_window();
+        self.show_window(cx);
         self.ensure_animation(cx);
         cx.notify();
     }
@@ -170,7 +170,7 @@ impl HudView {
             self.progress_started = Instant::now();
             self.progress = 0.0;
         }
-        self.show_window();
+        self.show_window(cx);
         self.ensure_animation(cx);
         cx.notify();
     }
@@ -186,7 +186,7 @@ impl HudView {
         cx.notify();
     }
 
-    fn show_window(&self) {
+    fn show_window(&self, cx: &mut Context<Self>) {
         if self.window_handle == 0 {
             return;
         }
@@ -196,7 +196,21 @@ impl HudView {
             reference_height: REFERENCE_WINDOW_HEIGHT,
             scale_factor: self.scale_factor,
         };
-        platform::present_hud(self.window_handle, geometry);
+        let handle = self.window_handle;
+        // AppKit posts window notifications synchronously from orderFront /
+        // setFrame. Running those calls inside this GPUI update makes GPUI's
+        // move handler re-enter a borrowed App (it logs "RefCell already
+        // borrowed"), leaving its window bounds and scale factor stale. Present
+        // from the foreground executor instead, once the update has returned.
+        cx.spawn(async move |this, cx| {
+            let visible = this
+                .update(cx, |this, _| this.state != HudState::Hidden)
+                .unwrap_or(false);
+            if visible {
+                platform::present_hud(handle, geometry);
+            }
+        })
+        .detach();
     }
 
     fn hide_window(&self) {

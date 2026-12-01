@@ -47,7 +47,7 @@ src/stt.rs         DoubaoEngine (blocking reqwest): ARK Responses API, base64
                    WAV data URL, DEFAULT_SYSTEM_PROMPT, report_no_speech tool.
 src/platform/      OS glue. mod.rs defines HudGeometry; windows.rs has Win32
                    HUD/settings/focus/enigo; macos.rs has AppKit NSPanel,
-                   NSWorkspace focus, CGEvent Unicode paste and AX permission.
+                   NSWorkspace focus, clipboard/Cmd+V paste and AX permission.
 src/hotkey.rs      HotkeyRuntime: configurable main shortcut + temporary Escape
                    registration while recording; shortcut string parser.
 src/hud.rs         GPUI pill HUD: loading dots / waveform / Thinking + progress.
@@ -96,12 +96,24 @@ Esc / ✕
   GPUI's collection behavior.
 - **Platform split**: all OS-specific code is in `src/platform/`. Windows HUD
   work is dispatched to helper threads because Win32 calls re-enter the GPUI App
-  borrow; macOS AppKit calls must stay on the main thread and run synchronously.
+  borrow; macOS AppKit calls must stay on the main thread. The HUD presents from
+  the foreground executor after the entity update returns, because AppKit posts
+  window notifications synchronously from `orderFront`/`setFrame` and the GPUI
+  move handler would re-enter a borrowed App.
+- **HUD frame constraint (macOS)**: AppKit clamps a window frame to
+  `NSScreen.visibleFrame` when it is ordered on screen, but not on `setFrame` of
+  a visible window. The 160 px shadow window reaches into the Dock, so
+  `present_hud` re-applies the target frame after `orderFrontRegardless`; without
+  that second call the HUD appears higher and drops on the next state update.
 - **Activation policy (macOS)**: `platform::setup_app` sets
   `ActivationPolicy::Accessory` so the app lives in the menu bar with no Dock
   icon; the settings window still opens normally.
 - **Accessibility (macOS)**: `platform::ensure_accessibility_permission` prompts
-  for AX trust at startup; text injection silently fails without it.
+  for AX trust at startup; `paste_text` fails loudly without it. TCC matches the
+  ad-hoc signature's cdhash, so every local rebuild invalidates the grant:
+  remove and re-add the app in Privacy & Security → Accessibility, or run
+  `tccutil reset Accessibility com.typelessless.desktop` and relaunch. A
+  Developer ID signature would keep the grant stable across builds.
 - **HUD shadow padding**: GPUI expands shadows by `3 × blur_radius + spread`
   (18×3 + 2 = 56 px). The 114×34 pill sits in a 240×160 window (63 px padding);
   shrinking the window clips the shadow.
@@ -118,9 +130,16 @@ Esc / ✕
 - **Config is JSON**, not TOML: `audio_device`, `language`, `shortcut`,
   `api_key`, `model`, `system_prompt`. The Tauri build's file lives at
   `~/typelessless/config.json` and is read by the GPUI app too.
-- **Paste path is Unicode injection**: `enigo.text` on Windows (SendInput
-  `KEYEVENTF_UNICODE`) and `CGEvent::set_string` on macOS (CGEvent Unicode);
-  neither uses the clipboard or Ctrl/Cmd+V.
+- **Paste path**: Windows uses `enigo.text` (SendInput `KEYEVENTF_UNICODE`).
+  macOS writes the text to the general pasteboard and posts a synthetic Cmd+V,
+  then restores the previous pasteboard contents (skipping the restore if the
+  change count moved). Chromium/Electron ignores the Unicode string on synthetic
+  key events — Apple documents that frameworks may derive text from the virtual
+  keycode instead — so `CGEvent::set_string` silently does nothing in those
+  apps. NSPasteboard is AppKit and must run on the main thread, so the dictation
+  flow calls `paste_text` on the GPUI foreground executor and restores the
+  pasteboard in `finish_paste` after a background timer (never a main-thread
+  sleep).
 - **CI**: `.github/workflows/ci.yml` runs `cargo fmt --check` on Ubuntu and
   `cargo clippy --all-targets -- -D warnings` + `cargo test` on Windows and
   macOS. The macOS job is a compile check; runtime behavior is not exercised
