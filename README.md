@@ -49,7 +49,14 @@ Kit.
 ```powershell
 cargo run --release
 # binary: target\release\typelessless.exe (Windows)
-#         target/release/typelessless     (macOS)
+#         target/release/typelessless     (macOS, bare binary)
+```
+
+macOS needs an `.app` bundle for microphone (TCC) permission. Build it with:
+
+```bash
+bash packaging/macos/bundle.sh
+open dist/Typelessless.app
 ```
 
 Release builds have no console on Windows; logs go to
@@ -141,12 +148,18 @@ system prompt. WAV payloads above 25 MB are rejected.
 
 `installer/typelessless.iss` builds a per-user Windows installer with Inno
 Setup 6. GitHub Actions (`.github/workflows/release.yml`) builds
-`dist/Typelessless-<version>-setup.exe` on `v*` tags. Locally:
+`dist/Typelessless-<version>-setup.exe` and an unsigned
+`dist/Typelessless-<version>-macos.zip` on `v*` tags. Locally:
 
 ```powershell
 cargo build --release
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\typelessless.iss
 ```
+
+The macOS bundle (`bash packaging/macos/bundle.sh`) is unsigned and not
+notarized; Gatekeeper requires right-click → Open on first launch. Signing and
+notarization need an Apple Developer certificate, which this repository does not
+ship.
 
 ## Tauri reference
 

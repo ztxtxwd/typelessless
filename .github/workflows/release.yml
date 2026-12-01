@@ -28,3 +28,25 @@ jobs:
           name: typelessless-windows-installer
           path: dist/*-setup.exe
           if-no-files-found: error
+
+  macos-app:
+    name: macOS app bundle
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Bundle .app
+        run: bash packaging/macos/bundle.sh
+      - name: Zip .app
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          ditto -c -k --keepParent dist/Typelessless.app "dist/Typelessless-$VERSION-macos.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: typelessless-macos-app
+          path: dist/*-macos.zip
+          if-no-files-found: error
+

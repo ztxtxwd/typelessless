@@ -1,7 +1,8 @@
 //! Global hotkey runtime: configurable main shortcut plus a temporary Escape
 //! registration while recording. The manager is created on the GPUI main
-//! thread; its hidden Win32 window receives WM_HOTKEY through the main message
-//! loop. A forwarder thread translates hotkey ids into app events.
+//! thread so the platform event loop (Win32 message loop / macOS Carbon hotkey
+//! handler) dispatches its events. A forwarder thread translates hotkey ids
+//! into app events.
 
 use std::sync::{Arc, Mutex};
 

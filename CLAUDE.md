@@ -17,6 +17,10 @@ cargo check
 cargo clippy
 ```
 
+macOS runtime tests need the `.app` bundle (microphone TCC permission comes from
+its Info.plist): `bash packaging/macos/bundle.sh && open dist/Typelessless.app`.
+The bundle also sets `LSUIElement`, matching the accessory activation policy.
+
 - Toolchain: `rust-toolchain.toml` pins Rust `1.100.1` (GPUI Kit's `gpui-pre`
   uses a newer standard-library API).
 - Windows and macOS are supported. Windows uses Win32 composition/DWM and
