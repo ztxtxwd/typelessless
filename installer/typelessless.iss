@@ -1,9 +1,13 @@
 ; Typelessless Windows installer (Inno Setup 6).
 ; Build the release exe first: cargo build --release
-; Then: ISCC.exe installer\typelessless.iss
+; Then pass the Cargo.toml version explicitly:
+;   ISCC.exe /DMyAppVersion=<version> installer\typelessless.iss
+
+#ifndef MyAppVersion
+  #error MyAppVersion is not defined (pass /DMyAppVersion=<version>)
+#endif
 
 #define MyAppName "Typelessless"
-#define MyAppVersion "0.2.0"
 #define MyAppPublisher "Typelessless contributors"
 #define MyAppExeName "typelessless.exe"
 

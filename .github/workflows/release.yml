@@ -25,7 +25,9 @@ jobs:
         run: cargo build --release
       - name: Build installer
         shell: pwsh
-        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\typelessless.iss'
+        run: |
+          $version = (Get-Content Cargo.toml -TotalCount 5 | Select-String '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$version" installer\typelessless.iss
       - uses: actions/upload-artifact@v4
         with:
           name: typelessless-windows-installer

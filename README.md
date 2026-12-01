@@ -155,7 +155,8 @@ Setup 6. GitHub Actions (`.github/workflows/release.yml`) builds
 
 ```powershell
 cargo build --release
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\typelessless.iss
+$version = (Get-Content Cargo.toml -TotalCount 5 | Select-String '^version = "(.*)"').Matches[0].Groups[1].Value
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$version" installer\typelessless.iss
 ```
 
 The macOS bundle (`bash packaging/macos/bundle.sh`) is ad-hoc signed but not
