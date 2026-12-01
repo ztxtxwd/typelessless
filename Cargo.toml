@@ -39,8 +39,10 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 base64 = "0.22"
 
 # Focus restore + Unicode text injection
-enigo = "0.3"
 global-hotkey = "0.7"
+
+[target.'cfg(windows)'.dependencies]
+enigo = "0.3"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"

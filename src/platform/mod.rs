@@ -13,6 +13,8 @@ pub struct HudGeometry {
     /// Height of the original 220×90 Tauri window; keeps the pill at the same
     /// visual height inside the taller shadow-padded window.
     pub reference_height: f32,
+    /// Windows scales logical px by this; macOS sizes in points and ignores it.
+    #[allow(dead_code)]
     pub scale_factor: f32,
 }
 

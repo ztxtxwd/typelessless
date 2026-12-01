@@ -166,7 +166,7 @@ pub fn ensure_accessibility_permission() -> bool {
     unsafe {
         let key = CFStringCreateWithCString(
             std::ptr::null(),
-            b"AXTrustedCheckOptionPrompt\0".as_ptr() as *const i8,
+            c"AXTrustedCheckOptionPrompt".as_ptr(),
             K_CF_STRING_ENCODING_UTF8,
         );
         let keys = [key];
@@ -253,14 +253,8 @@ pub fn dismiss_hud(handle: isize) {
 
 fn screen_under_mouse() -> NSRect {
     unsafe {
-        let mouse = msg_point(
-            objc_getClass(b"NSEvent\0".as_ptr() as *const c_char),
-            b"mouseLocation\0",
-        );
-        let screens = msg0(
-            objc_getClass(b"NSScreen\0".as_ptr() as *const c_char),
-            b"screens\0",
-        );
+        let mouse = msg_point(objc_getClass(c"NSEvent".as_ptr()), b"mouseLocation\0");
+        let screens = msg0(objc_getClass(c"NSScreen".as_ptr()), b"screens\0");
         let count = msg_count(screens, b"count\0");
         for index in 0..count {
             let screen = msg_usize(screens, b"objectAtIndex:\0", index);
@@ -291,7 +285,7 @@ pub fn present_settings_window(handle: isize) {
     unsafe {
         msg_void_ptr(window, b"makeKeyAndOrderFront:\0", ptr::null_mut());
         let app = msg0(
-            objc_getClass(b"NSApplication\0".as_ptr() as *const c_char),
+            objc_getClass(c"NSApplication".as_ptr()),
             b"sharedApplication\0",
         );
         if !app.is_null() {
@@ -304,10 +298,7 @@ pub fn present_settings_window(handle: isize) {
 
 pub fn get_frontmost_pid() -> i32 {
     unsafe {
-        let workspace = msg0(
-            objc_getClass(b"NSWorkspace\0".as_ptr() as *const c_char),
-            b"sharedWorkspace\0",
-        );
+        let workspace = msg0(objc_getClass(c"NSWorkspace".as_ptr()), b"sharedWorkspace\0");
         let app = msg0(workspace, b"frontmostApplication\0");
         if app.is_null() {
             return -1;
@@ -323,7 +314,7 @@ pub fn activate_pid(pid: i32) {
     }
     unsafe {
         let app = msg_i32(
-            objc_getClass(b"NSRunningApplication\0".as_ptr() as *const c_char),
+            objc_getClass(c"NSRunningApplication".as_ptr()),
             b"runningApplicationWithProcessIdentifier:\0",
             pid,
         );
