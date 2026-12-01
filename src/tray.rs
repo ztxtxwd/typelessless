@@ -1,6 +1,6 @@
-//! Tray icon: Settings / Quit. The hidden Win32 window that owns the icon is
-//! created on the GPUI main thread, so GPUI's message loop dispatches menu
-//! events. The icon value must stay alive for the whole process.
+//! Tray icon: Settings / Quit. The tray is created on the GPUI main thread so
+//! the platform's event loop dispatches menu events (Win32 window on Windows,
+//! NSStatusItem on macOS). The icon value must stay alive for the whole process.
 
 use anyhow::{anyhow, Context, Result};
 use tray_icon::{

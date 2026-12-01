@@ -19,8 +19,10 @@ cargo clippy
 
 - Toolchain: `rust-toolchain.toml` pins Rust `1.100.1` (GPUI Kit's `gpui-pre`
   uses a newer standard-library API).
-- Windows-only: the HUD uses Win32 window composition, DWM, region/focus APIs.
-- Release builds have no console; logs go to
+- Windows and macOS are supported. Windows uses Win32 composition/DWM and
+  `AttachThreadInput`; macOS uses AppKit, NSWorkspace, CGEvent and the
+  Accessibility permission. Linux is not supported.
+- Release builds have no console on Windows; logs go to
   `<config dir>\typelessless.log`, debug to stderr.
 
 ## Architecture
@@ -39,8 +41,9 @@ src/audio.rs       AudioRecorder: cpal stream on a dedicated thread, device by
                    publishes RMS for the HUD, f32 samples, resample helper.
 src/stt.rs         DoubaoEngine (blocking reqwest): ARK Responses API, base64
                    WAV data URL, DEFAULT_SYSTEM_PROMPT, report_no_speech tool.
-src/paste.rs       Win32 focus capture/restore (AttachThreadInput) and Unicode
-                   text injection via enigo (no clipboard/Ctrl+V).
+src/platform/      OS glue. mod.rs defines HudGeometry; windows.rs has Win32
+                   HUD/settings/focus/enigo; macos.rs has AppKit NSPanel,
+                   NSWorkspace focus, CGEvent Unicode paste and AX permission.
 src/hotkey.rs      HotkeyRuntime: configurable main shortcut + temporary Escape
                    registration while recording; shortcut string parser.
 src/hud.rs         GPUI pill HUD: loading dots / waveform / Thinking + progress.
@@ -53,14 +56,14 @@ src/tray.rs        tray-icon menu (Settings/Quit) and bundled PNG icon.
 
 ```
 F8 (or configured shortcut)
-  → Dictation::start_recording (capture foreground PID)
+  → Dictation::start_recording (capture foreground PID via platform)
   → HUD loading; AudioRecorder::start on worker thread (blocks until capture)
   → RecordingStarted → HUD waveform; Esc registered
 F8 again / ✓
   → stop recorder on worker thread → RecordingStopped { f32 samples, rate }
   → RMS silence check → resample 16k → DoubaoEngine::transcribe (worker thread)
   → TranscriptionDone → HUD hidden
-  → activate_pid(previous) → 200ms → enigo Unicode text injection
+  → platform::activate_pid(previous) → 200ms → platform::paste_text
 Esc / ✕
   → discard the take, restore focus, hide HUD
 ```
@@ -74,13 +77,27 @@ Esc / ✕
 - **Silence threshold**: raw f32 RMS < `1e-6` aborts with a "No audio detected"
   error. The model's `report_no_speech` tool returns an empty string instead of
   text; empty results are not pasted.
-- **Focus restore**: capture `GetForegroundWindow` PID before starting;
-  `activate_pid` restores it with `AttachThreadInput` before injection. Do not
-  call `Window::set_focus` on the HUD/settings during recording.
-- **HUD transparency**: open the HUD window with `cx.open_window`, NOT
+- **Focus restore**: capture the foreground PID before starting;
+  `platform::activate_pid` restores it before injection (Win32
+  `AttachThreadInput` / NSRunningApplication). Do not call `Window::set_focus`
+  on the HUD/settings during recording.
+- **HUD transparency (Windows)**: open the HUD window with `cx.open_window`, NOT
   `gpui_kit::open_window` — the component `Root` plugin paints the theme window
   background (opaque) behind the pill. The window also disables DWM chrome and
   the Win11 accent policy; keep those calls if restructuring the HUD.
+- **HUD (macOS)**: GPUI's `WindowKind::PopUp` is already a non-activating NSPanel
+  at popup level with `CanJoinAllSpaces | FullScreenAuxiliary`. The platform
+  layer only sets `setHidesOnDeactivate:NO` (the app is an accessory) and
+  `setHasShadow:NO` (the pill paints its own). Do not lower the level or replace
+  GPUI's collection behavior.
+- **Platform split**: all OS-specific code is in `src/platform/`. Windows HUD
+  work is dispatched to helper threads because Win32 calls re-enter the GPUI App
+  borrow; macOS AppKit calls must stay on the main thread and run synchronously.
+- **Activation policy (macOS)**: `platform::setup_app` sets
+  `ActivationPolicy::Accessory` so the app lives in the menu bar with no Dock
+  icon; the settings window still opens normally.
+- **Accessibility (macOS)**: `platform::ensure_accessibility_permission` prompts
+  for AX trust at startup; text injection silently fails without it.
 - **HUD shadow padding**: GPUI expands shadows by `3 × blur_radius + spread`
   (18×3 + 2 = 56 px). The 114×34 pill sits in a 240×160 window (63 px padding);
   shrinking the window clips the shadow.
@@ -97,7 +114,13 @@ Esc / ✕
 - **Config is JSON**, not TOML: `audio_device`, `language`, `shortcut`,
   `api_key`, `model`, `system_prompt`. The Tauri build's file lives at
   `~/typelessless/config.json` and is read by the GPUI app too.
-- **Paste path is Unicode injection** (`enigo.text`), not clipboard + Ctrl+V.
+- **Paste path is Unicode injection**: `enigo.text` on Windows (SendInput
+  `KEYEVENTF_UNICODE`) and `CGEvent::set_string` on macOS (CGEvent Unicode);
+  neither uses the clipboard or Ctrl/Cmd+V.
+- **CI**: `.github/workflows/ci.yml` runs `cargo fmt --check` on Ubuntu and
+  `cargo clippy --all-targets -- -D warnings` + `cargo test` on Windows and
+  macOS. The macOS job is a compile check; runtime behavior is not exercised
+  by CI.
 
 ## Testing notes
 

@@ -37,26 +37,32 @@ Kit.
 
 ## Requirements
 
-- Windows 10/11 (the GPUI HUD uses Win32 window composition/focus APIs).
+- Windows 10/11 or macOS 12+.
 - Rust `1.100.1` (pinned in `rust-toolchain.toml`; GPUI Kit requires a recent
   standard library).
+- macOS needs Accessibility permission for text injection; the app prompts on
+  first launch, and the permission can be granted under System Settings →
+  Privacy & Security → Accessibility.
 
 ## Build & Run
 
 ```powershell
 cargo run --release
-# binary: target\release\typelessless.exe
+# binary: target\release\typelessless.exe (Windows)
+#         target/release/typelessless     (macOS)
 ```
 
-Release builds have no console; logs go to `%USERPROFILE%\typelessless\typelessless.log`.
-Debug builds log to stderr.
+Release builds have no console on Windows; logs go to
+`%USERPROFILE%\typelessless\typelessless.log` (`~/typelessless/typelessless.log`
+on macOS). Debug builds log to stderr.
 
 ## Usage
 
 1. **Launch** — Settings opens automatically when no API key is configured.
-   Otherwise the app starts in the tray.
+   Otherwise the app starts in the tray (macOS: menu bar, no Dock icon).
 2. **Configure** — choose the microphone, paste a Doubao (ARK) API key, pick a
    model and language, optionally edit the system prompt, and assign a shortcut.
+   On macOS, grant Accessibility permission when prompted.
 3. **Record** — press the shortcut to start; the pill shows the loading dots and
    then the live waveform. Press the shortcut or ✓ to transcribe; press Esc or ✕
    to discard.
@@ -74,7 +80,9 @@ src/
 ├── config.rs      JSON config at ~/typelessless/config.json
 ├── audio.rs       cpal capture on a dedicated thread, device selection, RMS
 ├── stt.rs         Doubao Responses API client (blocking), no-speech tool
-├── paste.rs       Win32 focus capture/restore + Unicode injection (enigo)
+├── platform/      OS glue: HUD presentation, settings activation, focus
+│   ├── windows.rs   Win32/DWM/accent + AttachThreadInput + enigo Unicode keys
+│   └── macos.rs     AppKit NSPanel + NSWorkspace + CGEvent Unicode keys + AX
 ├── hotkey.rs      Configurable global hotkey + temporary Esc registration
 ├── hud.rs         GPUI recording pill (loading / waveform / Thinking)
 ├── settings.rs    GPUI Kit settings window
@@ -93,6 +101,13 @@ src/
   component Root paints the theme window background and would break the pill's
   transparency. Its 240×160 window keeps 63 px of padding around the 114×34 pill
   so GPUI's drop shadow (expanded by `3 × blur + spread`) is not clipped.
+- Windows: the HUD is `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, DWM chrome and the
+  Win11 accent are disabled, and window work runs on a helper thread to avoid
+  re-entering the GPUI App borrow. macOS: GPUI already creates a non-activating
+  NSPanel at popup level; the platform layer keeps it visible while the
+  accessory app is inactive and suppresses the panel's rectangular shadow.
+- CI (`.github/workflows/ci.yml`) runs fmt, clippy and tests on Windows and
+  macOS; the macOS job is the compile check for that platform.
 
 ### Configuration
 
@@ -121,6 +136,17 @@ The Responses API endpoint is fixed to
 Requests are non-streaming with `thinking.type = "disabled"`, carry a base64 WAV
 data URL, and append the `report_no_speech` tool instructions to the configured
 system prompt. WAV payloads above 25 MB are rejected.
+
+## Packaging
+
+`installer/typelessless.iss` builds a per-user Windows installer with Inno
+Setup 6. GitHub Actions (`.github/workflows/release.yml`) builds
+`dist/Typelessless-<version>-setup.exe` on `v*` tags. Locally:
+
+```powershell
+cargo build --release
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\typelessless.iss
+```
 
 ## Tauri reference
 

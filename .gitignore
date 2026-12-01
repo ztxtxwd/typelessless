@@ -1,6 +1,6 @@
 # Rust
 /target/
-legacy-tauri/src-tauri/target/
+/dist/
 .claude/
 
 # Models (large files)

@@ -52,3 +52,11 @@ features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
 ]
+
+# macOS Unicode text injection (CGEvent). gpui-pre-macos already uses 0.24.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "0.24"
+
+# Embed the application icon / version info into the Windows exe.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

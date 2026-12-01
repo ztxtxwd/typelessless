@@ -17,7 +17,7 @@ use crate::audio::{self, AudioRecorder};
 use crate::config::{self, AppConfig};
 use crate::hotkey::HotkeyRuntime;
 use crate::hud::HudView;
-use crate::paste;
+use crate::platform;
 use crate::settings::SettingsView;
 use crate::state::{emit, AppEvent, DictationState, EventRx, EventTx};
 use crate::stt::DoubaoEngine;
@@ -144,7 +144,7 @@ impl Dictation {
     }
 
     fn start_recording(&mut self, cx: &mut Context<Self>) {
-        self.previous_app_pid = paste::get_frontmost_pid();
+        self.previous_app_pid = platform::get_frontmost_pid();
         let device = self.config.audio_device.clone();
         let level = Arc::new(AtomicU32::new(0));
         self.level = Some(level.clone());
@@ -227,7 +227,7 @@ impl Dictation {
                     let _ = recorder.lock().unwrap().stop();
                 });
                 let pid = self.previous_app_pid;
-                std::thread::spawn(move || paste::activate_pid(pid));
+                std::thread::spawn(move || platform::activate_pid(pid));
                 log::info!("recording cancelled");
             }
             DictationState::Processing => log::info!("ignored cancel — transcription in flight"),
@@ -276,7 +276,7 @@ impl Dictation {
             self.state = DictationState::Idle;
             self.hud.update(cx, |hud, cx| hud.hide(cx));
             let pid = self.previous_app_pid;
-            std::thread::spawn(move || paste::activate_pid(pid));
+            std::thread::spawn(move || platform::activate_pid(pid));
             let device = self.config.audio_device.clone();
             self.show_error(
                 format!(
@@ -315,14 +315,14 @@ impl Dictation {
                 let pid = self.previous_app_pid;
                 if text.is_empty() {
                     // The model called report_no_speech or treated it as silence.
-                    std::thread::spawn(move || paste::activate_pid(pid));
+                    std::thread::spawn(move || platform::activate_pid(pid));
                     return;
                 }
                 let tx = self.tx.clone();
                 std::thread::spawn(move || {
-                    paste::activate_pid(pid);
+                    platform::activate_pid(pid);
                     std::thread::sleep(std::time::Duration::from_millis(200));
-                    let result = paste::paste_text(&text);
+                    let result = platform::paste_text(&text);
                     emit(&tx, AppEvent::PasteFinished(result));
                 });
             }
@@ -371,9 +371,9 @@ impl Dictation {
             ..WindowOptions::default()
         };
 
-        let mut hwnd = None;
+        let mut platform_handle = None;
         let opened = gpui_kit::open_window(options, cx, |window, cx| {
-            hwnd = crate::hud::raw_hwnd(window);
+            platform_handle = platform::prepare_settings_window(window);
             let view = cx.new(|cx| {
                 SettingsView::new(
                     window,
@@ -398,14 +398,8 @@ impl Dictation {
                         );
                     });
                 }
-                if let Some(hwnd) = hwnd {
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                        unsafe {
-                            add_native_caption(hwnd);
-                            show_settings_window(hwnd);
-                        }
-                    });
+                if let Some(platform_handle) = platform_handle {
+                    platform::present_settings_window(platform_handle);
                 }
             }
             Err(error) => log::error!("open settings window failed: {error}"),
@@ -428,37 +422,4 @@ fn build_prompt(language: &str) -> String {
         "fr" => "Veuillez traiter cet audio.".to_string(),
         _ => "请处理这段音频。".to_string(),
     }
-}
-
-unsafe fn add_native_caption(hwnd: isize) {
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION,
-    };
-
-    let hwnd = hwnd as HWND;
-    let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    if style & WS_CAPTION as isize == 0 {
-        SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CAPTION as isize);
-        SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            0,
-            0,
-            0,
-            0,
-            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-    }
-}
-
-unsafe fn show_settings_window(hwnd: isize) {
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetForegroundWindow, ShowWindowAsync, SW_SHOW,
-    };
-
-    ShowWindowAsync(hwnd as HWND, SW_SHOW);
-    SetForegroundWindow(hwnd as HWND);
 }

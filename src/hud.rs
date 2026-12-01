@@ -20,22 +20,8 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task,
     Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
-use windows_sys::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMSBT_NONE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
-    DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DONOTROUND,
-};
-use windows_sys::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-};
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos,
-    ShowWindowAsync, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-};
 
+use crate::platform::{self, HudGeometry};
 use crate::state::{emit, AppEvent, EventTx};
 
 // GPUI expands a drop shadow by `blur_radius * 3 + spread` (18*3 + 2 = 56 px
@@ -83,7 +69,7 @@ pub enum HudState {
 
 pub struct HudView {
     state: HudState,
-    hwnd: isize,
+    window_handle: isize,
     scale_factor: f32,
     tx: EventTx,
     level: Option<Arc<AtomicU32>>,
@@ -96,24 +82,6 @@ pub struct HudView {
     bar_heights: [f32; BAR_COUNT],
     anim_task: Option<Task<()>>,
 }
-
-#[repr(C)]
-struct AccentPolicy {
-    accent_state: u32,
-    accent_flags: u32,
-    gradient_color: u32,
-    animation_id: u32,
-}
-
-#[repr(C)]
-struct WindowCompositionAttributeData {
-    attribute: u32,
-    data: *mut std::ffi::c_void,
-    size: usize,
-}
-
-type SetWindowCompositionAttributeFn =
-    unsafe extern "system" fn(HWND, *mut WindowCompositionAttributeData) -> i32;
 
 /// Open the HUD window hidden.
 pub fn open_window(cx: &mut App, tx: EventTx) -> anyhow::Result<Entity<HudView>> {
@@ -136,11 +104,8 @@ pub fn open_window(cx: &mut App, tx: EventTx) -> anyhow::Result<Entity<HudView>>
     let built = std::rc::Rc::new(std::cell::RefCell::new(None));
     let built_slot = built.clone();
     cx.open_window(options, move |window, cx| {
-        let hwnd = raw_hwnd(window).unwrap_or(0);
-        log::debug!("hud hwnd={hwnd}");
-        if hwnd != 0 {
-            unsafe { configure_window(hwnd) };
-        }
+        let window_handle = platform::configure_hud_window(window).unwrap_or(0);
+        log::debug!("hud platform handle={window_handle}");
         let scale_factor = window.scale_factor();
         log::debug!(
             "hud window created: bounds={:?} visibility={:?}",
@@ -152,7 +117,7 @@ pub fn open_window(cx: &mut App, tx: EventTx) -> anyhow::Result<Entity<HudView>>
         // would show around the pill's transparent margins.
         let view = cx.new(|_| HudView {
             state: HudState::Hidden,
-            hwnd,
+            window_handle,
             scale_factor,
             tx,
             level: None,
@@ -222,21 +187,21 @@ impl HudView {
     }
 
     fn show_window(&self) {
-        let hwnd = self.hwnd;
-        let scale = self.scale_factor;
-        if hwnd != 0 {
-            std::thread::spawn(move || unsafe {
-                show_window_under_cursor(hwnd, scale);
-            });
+        if self.window_handle == 0 {
+            return;
         }
+        let geometry = HudGeometry {
+            width: WINDOW_WIDTH,
+            height: WINDOW_HEIGHT,
+            reference_height: REFERENCE_WINDOW_HEIGHT,
+            scale_factor: self.scale_factor,
+        };
+        platform::present_hud(self.window_handle, geometry);
     }
 
     fn hide_window(&self) {
-        let hwnd = self.hwnd;
-        if hwnd != 0 {
-            std::thread::spawn(move || unsafe {
-                ShowWindowAsync(hwnd as HWND, SW_HIDE);
-            });
+        if self.window_handle != 0 {
+            platform::dismiss_hud(self.window_handle);
         }
     }
 
@@ -463,137 +428,4 @@ impl Render for HudView {
             .justify_center()
             .child(pill)
     }
-}
-
-pub(crate) fn raw_hwnd(window: &Window) -> Option<isize> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    let handle = HasWindowHandle::window_handle(window).ok()?;
-    match handle.as_raw() {
-        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
-        _ => None,
-    }
-}
-
-/// The HUD accepts mouse input for its buttons, but must never take focus.
-unsafe fn configure_window(hwnd: isize) {
-    let hwnd = hwnd as HWND;
-    let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    SetWindowLongPtrW(
-        hwnd,
-        GWL_EXSTYLE,
-        ex_style | WS_EX_NOACTIVATE as isize | WS_EX_TOOLWINDOW as isize,
-    );
-    disable_dwm_background(hwnd);
-
-    // GPUI asks DWM for an "accent" transparent background. On Windows 11 that
-    // can render as a translucent white card behind the window content, which
-    // would show around the pill. Turn the accent off so the DirectComposition
-    // surface composites with true per-pixel alpha.
-    let mut accent = AccentPolicy {
-        accent_state: 0, // ACCENT_DISABLED
-        accent_flags: 0,
-        gradient_color: 0,
-        animation_id: 0,
-    };
-    let mut data = WindowCompositionAttributeData {
-        attribute: 0x13, // WCA_ACCENT_POLICY
-        data: &mut accent as *mut _ as *mut _,
-        size: std::mem::size_of::<AccentPolicy>(),
-    };
-    let user32: Vec<u16> = "user32.dll\0".encode_utf16().collect();
-    let module = GetModuleHandleW(user32.as_ptr());
-    if !module.is_null() {
-        let name = b"SetWindowCompositionAttribute\0";
-        if let Some(proc) = GetProcAddress(module, name.as_ptr()) {
-            let set_window_composition_attribute: SetWindowCompositionAttributeFn =
-                std::mem::transmute(proc);
-            let _ = set_window_composition_attribute(hwnd, &mut data);
-        }
-    }
-}
-
-/// DWM paints its own backdrop, rounded corners, border and shadow around the
-/// window. The pill supplies all of its visuals, so strip the platform chrome.
-unsafe fn disable_dwm_background(hwnd: HWND) {
-    let nc_rendering = DWMNCRP_DISABLED;
-    let _ = DwmSetWindowAttribute(
-        hwnd,
-        DWMWA_NCRENDERING_POLICY as u32,
-        &nc_rendering as *const _ as *const _,
-        std::mem::size_of_val(&nc_rendering) as u32,
-    );
-    let backdrop = DWMSBT_NONE;
-    let _ = DwmSetWindowAttribute(
-        hwnd,
-        DWMWA_SYSTEMBACKDROP_TYPE as u32,
-        &backdrop as *const _ as *const _,
-        std::mem::size_of_val(&backdrop) as u32,
-    );
-    let corners = DWMWCP_DONOTROUND;
-    let _ = DwmSetWindowAttribute(
-        hwnd,
-        DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-        &corners as *const _ as *const _,
-        std::mem::size_of_val(&corners) as u32,
-    );
-    let border: u32 = DWMWA_COLOR_NONE;
-    let _ = DwmSetWindowAttribute(
-        hwnd,
-        DWMWA_BORDER_COLOR as u32,
-        &border as *const _ as *const _,
-        std::mem::size_of_val(&border) as u32,
-    );
-}
-
-unsafe fn show_window_under_cursor(hwnd: isize, scale: f32) {
-    const MONITOR_DEFAULTTONEAREST_FLAG: u32 = MONITOR_DEFAULTTONEAREST;
-    let hwnd = hwnd as HWND;
-
-    let mut cursor: POINT = std::mem::zeroed();
-    GetCursorPos(&mut cursor);
-    let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST_FLAG);
-
-    let mut monitor_info: MONITORINFO = std::mem::zeroed();
-    monitor_info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(monitor, &mut monitor_info) == 0 {
-        return;
-    }
-    let work = monitor_info.rcMonitor;
-    let monitor_width = work.right - work.left;
-    let monitor_height = work.bottom - work.top;
-
-    let content_width = (WINDOW_WIDTH * scale).round() as i32;
-    let content_height = (WINDOW_HEIGHT * scale).round() as i32;
-    let bottom_margin = (monitor_height as f32 * 0.05).round() as i32;
-
-    let x = work.left + (monitor_width - content_width) / 2;
-    let y = work.top + monitor_height
-        - bottom_margin
-        - (REFERENCE_WINDOW_HEIGHT * scale / 2.0).round() as i32
-        - content_height / 2;
-
-    // GPUI windows carry an invisible resize frame; size the outer window so
-    // the client area is exactly the requested 240×160 logical rectangle, and
-    // remember the exact (possibly asymmetric) frame insets.
-    let mut window_rect: RECT = std::mem::zeroed();
-    let mut client_rect: RECT = std::mem::zeroed();
-    GetWindowRect(hwnd, &mut window_rect);
-    GetClientRect(hwnd, &mut client_rect);
-    let mut client_origin = POINT { x: 0, y: 0 };
-    ClientToScreen(hwnd, &mut client_origin);
-    let frame_left = client_origin.x - window_rect.left;
-    let frame_top = client_origin.y - window_rect.top;
-    let frame_width = (window_rect.right - window_rect.left) - client_rect.right;
-    let frame_height = (window_rect.bottom - window_rect.top) - client_rect.bottom;
-
-    SetWindowPos(
-        hwnd,
-        HWND_TOPMOST,
-        x - frame_left,
-        y - frame_top,
-        content_width + frame_width,
-        content_height + frame_height,
-        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-    );
 }

@@ -6,7 +6,7 @@ mod config;
 mod dictation;
 mod hotkey;
 mod hud;
-mod paste;
+mod platform;
 mod settings;
 mod state;
 mod stt;
@@ -44,10 +44,15 @@ fn main() {
 }
 
 fn launch(cx: &mut App, config: AppConfig) -> anyhow::Result<()> {
+    platform::setup_app(cx);
+    if !platform::ensure_accessibility_permission() {
+        log::warn!("accessibility permission not granted — text injection may fail");
+    }
+
     let (tx, rx) = state::channel();
 
-    // The tray icon and the global hotkey each own a hidden Win32 window
-    // created on this thread, so GPUI's message loop dispatches their events.
+    // The tray icon and the global hotkey each own a native event source
+    // created on this thread, so GPUI's event loop dispatches their events.
     let tray = tray::build(tx.clone())?;
     let (hotkey, startup_error) = match hotkey::HotkeyRuntime::new(&config.shortcut, tx.clone()) {
         Ok(hotkey) => (Some(hotkey), None),
