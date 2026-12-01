@@ -1,152 +1,139 @@
 # Typelessless
 
-A lightweight desktop app for global voice-to-text. Press **F8** anywhere to start recording, press again to transcribe and paste the result into the active application.
+A lightweight desktop app for global voice-to-text. Press **F8** anywhere to
+start recording, press again to transcribe and paste the result into the active
+application.
 
-Speech is transcribed and polished by **Doubao** (Volcengine ARK Responses API), so the result you paste is already cleaned-up text — filler words removed, punctuation added, optional follow-up instructions honored.
+Speech is transcribed and polished by **Doubao** (Volcengine ARK Responses API),
+so the result you paste is already cleaned-up text — filler words removed,
+punctuation added, optional follow-up instructions honored.
 
-Built with [Tauri v2](https://v2.tauri.app/) (Rust backend, vanilla JS frontend).
+This repository is the **GPUI Kit** migration of the previous Tauri v2 build.
+The original Tauri app is preserved in git history — check out the
+`tauri-final` tag to inspect it. This crate keeps its backend behavior and
+replaces the webview UI, tray/shortcut plumbing and event IPC with GPUI + GPUI
+Kit.
 
 ![demo](./demo.gif)
 
-## Credit
-
-Typelessless is a fork of [Light Whisper](https://github.com/aluzed/light-whisper) by Upgradists, used and redistributed under its MIT license. The original UI shell, hotkey loop, audio capture pipeline, and tray scaffolding all come from that project. The fork swaps the local Whisper / Parakeet engines for a cloud Doubao Responses-API engine and adds prompt-driven post-processing. See [LICENSE](./LICENSE) and the upstream repo for the original copyright notice.
-
 ## Features
 
-- **Global hotkey** (F8, rebindable) works from any application
-- **Doubao transcription + polishing** in one round-trip — the model fixes filler words, punctuation, and obvious disfluencies while preserving your intent
-- **Inline instructions** — speaking commands like "改写成正式邮件" or "转成 bullet points" makes the model reformat the output before it gets pasted
-- **Auto-paste** via clipboard + simulated Cmd/Ctrl+V into the previously focused window
-- **Minimal UI** — a frameless overlay during recording, settings reachable from the tray icon
-- **Auto-opens settings** on first launch when no API key is configured
+- **Global hotkey** (`F8` by default, rebindable in Settings) works from any
+  application; **Esc** cancels while recording.
+- **Audio input device selection** with capture-start confirmation (the pill
+  shows a loading state until the device is actually recording).
+- **Doubao transcription + polishing** in one round-trip, including inline
+  instructions such as “改写成正式邮件” or “转成 bullet points”.
+- **No-speech handling**: the model calls a `report_no_speech` tool for silent
+  or noise-only audio, and nothing is pasted.
+- **Focus capture/restore + Unicode injection**: the app remembers the
+  previously focused process, restores it, then injects text with Unicode key
+  events (no clipboard + Ctrl+V).
+- **Recording pill HUD** ported from the Tauri overlay: ✕ / live waveform / ✓,
+  three-dot loading state, and a shimmering “Thinking” state with progress fill.
+- **Tray icon** (Settings / Quit) and a GPUI Kit settings window.
+- Errors (device failure, no audio, transcription/paste failure) open Settings
+  with a notification.
 
-## Dependencies
+## Requirements
 
-- [Rust](https://rustup.rs/) (1.70+)
-- macOS 11+, Windows 10+, or Linux (X11 recommended)
-
-CMake / a C++ toolchain are no longer required — the local whisper.cpp build was removed when the engine was switched to the cloud Doubao API.
-
-### Prerequisites
-
-```bash
-# Install Rust
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-
-# Install Tauri CLI
-cargo install tauri-cli --version "^2"
-```
-
-### Linux (Ubuntu 22.04+ / Debian 12+)
-
-```bash
-sudo apt-get install -y \
-  libgtk-3-dev \
-  libwebkit2gtk-4.1-dev \
-  libayatana-appindicator3-dev \
-  librsvg2-dev \
-  libssl-dev \
-  libasound2-dev \
-  libxdo-dev \
-  build-essential
-```
-
-### Linux (Fedora 39+)
-
-```bash
-sudo dnf install -y \
-  gtk3-devel \
-  webkit2gtk4.1-devel \
-  libayatana-appindicator-gtk3 \
-  librsvg2-devel \
-  openssl-devel \
-  alsa-lib-devel \
-  libxdo-devel \
-  gcc-c++
-```
+- Windows 10/11 (the GPUI HUD uses Win32 window composition/focus APIs).
+- Rust `1.100.1` (pinned in `rust-toolchain.toml`; GPUI Kit requires a recent
+  standard library).
 
 ## Build & Run
 
-```bash
-# Development (hot reload frontend, debug backend)
-cargo tauri dev
-
-# Production build
-cargo tauri build
-
-# Debug build (faster, no bundling optimization)
-cargo tauri build --debug
-
-# Rust backend only (no frontend bundling)
-cd src-tauri && cargo build
+```powershell
+cargo run --release
+# binary: target\release\typelessless.exe
 ```
+
+Release builds have no console; logs go to `%USERPROFILE%\typelessless\typelessless.log`.
+Debug builds log to stderr.
 
 ## Usage
 
-1. **Launch the app** — if no API key is configured, the Settings window opens automatically
-2. **Paste your Doubao API key** (`ARK_API_KEY` from the Volcengine ARK console) and choose a model
-3. **Save settings** and close the window
-4. **Record** — press `F8` to start, `F8` again (or click ✓) to transcribe; press `Esc` (or click ✕) to cancel
-5. **Result** — transcribed and polished text is automatically pasted into whatever app was focused
-6. Access settings any time via the **tray icon**
+1. **Launch** — Settings opens automatically when no API key is configured.
+   Otherwise the app starts in the tray.
+2. **Configure** — choose the microphone, paste a Doubao (ARK) API key, pick a
+   model and language, optionally edit the system prompt, and assign a shortcut.
+3. **Record** — press the shortcut to start; the pill shows the loading dots and
+   then the live waveform. Press the shortcut or ✓ to transcribe; press Esc or ✕
+   to discard.
+4. **Result** — the polished text is injected into the app that was focused
+   before recording.
 
-## Configuration
-
-| Setting | What it does |
-|---------|--------------|
-| Audio Input Device | cpal input device. `default` uses the OS default. |
-| Doubao API Key | `ARK_API_KEY` from the [Volcengine ARK console](https://console.volcengine.com/ark). Stored in plaintext in `config.json`. |
-| Doubao Model | Defaults to `doubao-seed-2-0-lite-260428`. Any ARK Responses-compatible audio-input model can be entered. |
-| Language | Default prompt language sent alongside the audio (`auto`, `zh`, `en`, `fr`). |
-| Shortcut | Global hotkey (default `F8`). Click **Assign** in Settings, then press the new combo. |
-
-## Permissions (macOS)
-
-- **Microphone**: required for audio capture. **System Settings > Privacy & Security > Microphone** → enable Typelessless. Without it macOS feeds silent audio and recording produces nothing.
-- **Accessibility**: required for auto-paste (keyboard simulation). **System Settings > Privacy & Security > Accessibility** → enable Typelessless.
-
-## Project Structure
+## Architecture
 
 ```
-typelessless/
-├── src/                        # Frontend (vanilla HTML/JS/CSS)
-│   ├── index.html              # Recorder overlay (frameless window)
-│   ├── settings.html           # Settings (device, API key, model, language, shortcut)
-│   └── settings.js / *.css
-├── src-tauri/                  # Rust backend
-│   ├── src/
-│   │   ├── lib.rs              # Tauri setup, plugin wiring
-│   │   ├── commands.rs         # Tauri command handlers
-│   │   ├── recording.rs        # Recording / cancel / confirm flow
-│   │   ├── audio.rs            # Audio capture (cpal) on dedicated thread
-│   │   ├── stt.rs              # Doubao Responses API client
-│   │   ├── paste.rs            # Clipboard + keyboard simulation (enigo)
-│   │   ├── config.rs           # JSON config I/O, directory paths
-│   │   ├── tray.rs             # System tray menu
-│   │   └── state.rs            # Shared AppState
-│   └── Cargo.toml
-└── README.md
+src/
+├── main.rs        GPUI bootstrap, tray/hotkey creation, logging, panic hook
+├── dictation.rs   Dictation entity: state machine, audio/transcription threads,
+│                  focus restore, settings window lifecycle, errors
+├── state.rs       AppEvent enum + async-channel
+├── config.rs      JSON config at ~/typelessless/config.json
+├── audio.rs       cpal capture on a dedicated thread, device selection, RMS
+├── stt.rs         Doubao Responses API client (blocking), no-speech tool
+├── paste.rs       Win32 focus capture/restore + Unicode injection (enigo)
+├── hotkey.rs      Configurable global hotkey + temporary Esc registration
+├── hud.rs         GPUI recording pill (loading / waveform / Thinking)
+├── settings.rs    GPUI Kit settings window
+└── tray.rs        tray-icon Settings / Quit
 ```
 
-## Storage
+### Threading
 
+- The GPUI main thread owns windows, the tray icon, the hotkey manager, and the
+  foreground event loop.
+- The audio device is opened on a dedicated thread (`cpal::Stream` stays there);
+  `AudioRecorder::start` blocks until capture is confirmed (3s timeout).
+- Recording stop and the blocking HTTP call run on worker threads; results come
+  back as `AppEvent`s.
+- The HUD is a direct `cx.open_window` view (no `gpui_base::Root`), because the
+  component Root paints the theme window background and would break the pill's
+  transparency. Its 240×160 window keeps 63 px of padding around the 114×34 pill
+  so GPUI's drop shadow (expanded by `3 × blur + spread`) is not clipped.
+
+### Configuration
+
+`config.json` (created on first save):
+
+```json
+{
+  "audio_device": "default",
+  "language": "auto",
+  "shortcut": "F8",
+  "api_key": "",
+  "model": "doubao-seed-2-0-lite-260428",
+  "system_prompt": "…"
+}
 ```
-~/typelessless/
-├── config.json                # {audio_device, language, shortcut, api_key, model}
-└── temp/                      # Temporary WAV files (macOS/Linux)
-```
 
-Windows uses `%TEMP%\typelessless\` for temp files.
+- `TYPELESSLESS_CONFIG_DIR` overrides the config directory (portable/testing).
+- The shortcut string accepts `F1`–`F24`, letters, digits, `Space`, `Enter`,
+  `Tab`, `Escape`, arrows, `Home`/`End`/`PageUp`/`PageDown`, punctuation, and
+  `Ctrl`/`Alt`/`Shift`/`Super` modifiers.
 
-## Privacy
+### Doubao endpoint
 
-Audio is sent to Volcengine's ARK API for transcription. Read their terms before using this on sensitive recordings. No audio is stored or sent anywhere else by this app.
+The Responses API endpoint is fixed to
+`https://ark.cn-beijing.volces.com/api/v3/responses`; the model is configurable.
+Requests are non-streaming with `thinking.type = "disabled"`, carry a base64 WAV
+data URL, and append the `report_no_speech` tool instructions to the configured
+system prompt. WAV payloads above 25 MB are rejected.
 
-## Community
+## Tauri reference
 
-加入用户交流群（飞书）：[applink.feishu.cn](https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=fd5n6f06-0bc5-4177-8851-3970181e7ed6)
+The previous Tauri app is kept in git history under the `tauri-final` tag
+(`git show tauri-final:src-tauri/src/recording.rs`). It is not part of the GPUI
+build.
 
-## License
+## Credit & License
 
-MIT — see [LICENSE](./LICENSE). Original work © Upgradists / Light Whisper contributors; modifications © Typelessless contributors.
+Typelessless is a fork of [Light Whisper](https://github.com/aluzed/light-whisper)
+by Upgradists, used and redistributed under the MIT license. Original work ©
+Upgradists / Light Whisper contributors; modifications © Typelessless
+contributors. See [`LICENSE`](./LICENSE) in the original Tauri tree.
+
+Audio is sent to Volcengine's ARK API for transcription. Read their terms before
+using this on sensitive recordings.

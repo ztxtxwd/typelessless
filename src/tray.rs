@@ -1,0 +1,51 @@
+//! Tray icon: Settings / Quit. The hidden Win32 window that owns the icon is
+//! created on the GPUI main thread, so GPUI's message loop dispatches menu
+//! events. The icon value must stay alive for the whole process.
+
+use anyhow::{anyhow, Context, Result};
+use tray_icon::{
+    menu::{Menu, MenuEvent, MenuItem},
+    Icon, TrayIcon, TrayIconBuilder,
+};
+
+use crate::state::{emit, AppEvent, EventTx};
+
+pub fn build(tx: EventTx) -> Result<TrayIcon> {
+    let menu = Menu::new();
+    let settings_item = MenuItem::new("设置…", true, None);
+    let quit_item = MenuItem::new("退出", true, None);
+    let settings_id = settings_item.id().clone();
+    let quit_id = quit_item.id().clone();
+    menu.append(&settings_item).context("append settings")?;
+    menu.append(&quit_item).context("append quit")?;
+
+    let tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(true)
+        .with_tooltip("Typelessless")
+        .with_icon(load_icon()?)
+        .build()
+        .context("build tray")?;
+
+    std::thread::spawn(move || {
+        let receiver = MenuEvent::receiver();
+        while let Ok(event) = receiver.recv() {
+            if event.id == settings_id {
+                emit(&tx, AppEvent::OpenSettings);
+            } else if event.id == quit_id {
+                emit(&tx, AppEvent::Quit);
+            }
+        }
+    });
+
+    Ok(tray)
+}
+
+fn load_icon() -> Result<Icon> {
+    let bytes = include_bytes!("../assets/tray-icon.png");
+    let image = image::load_from_memory(bytes).context("decode tray icon")?;
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Icon::from_rgba(rgba.into_raw(), width, height)
+        .map_err(|error| anyhow!("invalid tray icon: {error:?}"))
+}

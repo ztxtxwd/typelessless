@@ -5,8 +5,6 @@ use std::io::Cursor;
 const ENDPOINT: &str = "https://ark.cn-beijing.volces.com/api/v3/responses";
 
 /// Default system prompt sent to Doubao when the user hasn't customised one.
-/// Exposed as a `pub const` so `config::AppConfig::Default` can seed the
-/// settings field with the same text the original engine used to ship.
 pub const DEFAULT_SYSTEM_PROMPT: &str = r#"你是一个极致专业的中文语音转写与文本润色助手。
 
 你的任务是：
@@ -37,8 +35,7 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = r#"你是一个极致专业的中文语�
 - 保持自然的人类表达方式。"#;
 
 /// Tool-call instructions for the no-speech case. Always appended to whatever
-/// system prompt the user has configured — not user-editable, because the
-/// model needs explicit guidance on when to invoke `report_no_speech`.
+/// system prompt the user has configured — not user-editable.
 const NO_SPEECH_TOOL_PROMPT: &str = r#"空音频处理（重要，不可忽略）：
 - 如果音频中没有可识别的语音内容（例如：完全静音、只有环境噪音、只有键盘/鼠标声、模型听不清任何字词、用户没有真正说话），必须调用 `report_no_speech` 工具，并且不要输出任何文本（不要解释，不要"无内容"、"未检测到语音"之类的提示，不要标点，也不要空格）。
 - 只要识别到了任何有意义的语句，就正常按上述规则润色输出文本，并且不要调用 `report_no_speech` 工具。"#;
@@ -90,19 +87,19 @@ fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> {
     {
         let cursor = Cursor::new(&mut buf);
         let mut writer = hound::WavWriter::new(cursor, spec)
-            .map_err(|e| format!("WAV writer init failed: {}", e))?;
+            .map_err(|e| format!("WAV writer init failed: {e}"))?;
 
         for &s in samples {
             let clamped = s.clamp(-1.0, 1.0);
             let pcm = (clamped * 32767.0) as i16;
             writer
                 .write_sample(pcm)
-                .map_err(|e| format!("WAV write failed: {}", e))?;
+                .map_err(|e| format!("WAV write failed: {e}"))?;
         }
 
         writer
             .finalize()
-            .map_err(|e| format!("WAV finalize failed: {}", e))?;
+            .map_err(|e| format!("WAV finalize failed: {e}"))?;
     }
 
     Ok(buf)
@@ -122,9 +119,6 @@ impl DoubaoEngine {
     }
 
     /// Transcribe 16kHz mono f32 samples via Doubao Responses API.
-    ///
-    /// `system_prompt` controls the model's transcription/polishing behavior;
-    /// pass an empty string to fall back to [`DEFAULT_SYSTEM_PROMPT`].
     pub fn transcribe(
         &self,
         samples: &[f32],
@@ -147,14 +141,14 @@ impl DoubaoEngine {
         }
 
         let b64 = B64.encode(&wav_bytes);
-        let audio_url = format!("data:audio/wav;base64,{}", b64);
+        let audio_url = format!("data:audio/wav;base64,{b64}");
 
         let base_prompt = if system_prompt.trim().is_empty() {
             DEFAULT_SYSTEM_PROMPT
         } else {
             system_prompt
         };
-        let instructions = format!("{}\n\n{}", base_prompt, NO_SPEECH_TOOL_PROMPT);
+        let instructions = format!("{base_prompt}\n\n{NO_SPEECH_TOOL_PROMPT}");
 
         let body = serde_json::json!({
             "model": model,
@@ -191,12 +185,12 @@ impl DoubaoEngine {
             .bearer_auth(api_key)
             .json(&body)
             .send()
-            .map_err(|e| format!("Request failed: {}", e))?;
+            .map_err(|e| format!("Request failed: {e}"))?;
 
         let status = res.status();
         let text = res
             .text()
-            .map_err(|e| format!("Failed to read response: {}", e))?;
+            .map_err(|e| format!("Failed to read response: {e}"))?;
 
         if !status.is_success() {
             return Err(format!(
@@ -251,6 +245,6 @@ fn truncate(s: &str, max: usize) -> String {
         s.to_string()
     } else {
         let trimmed: String = s.chars().take(max).collect();
-        format!("{}…", trimmed)
+        format!("{trimmed}…")
     }
 }
