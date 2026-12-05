@@ -304,7 +304,7 @@ impl HudView {
             .cursor_pointer()
             .child(
                 Icon::new(IconName::Close)
-                    .size(px(11.))
+                    .size(px(16.))
                     .text_color(rgba(BUTTON_FG)),
             );
         if recording {
@@ -328,7 +328,7 @@ impl HudView {
             .cursor_pointer()
             .child(
                 Icon::new(IconName::Check)
-                    .size(px(12.))
+                    .size(px(16.))
                     .text_color(rgba(CONFIRM_FG)),
             );
         if recording {

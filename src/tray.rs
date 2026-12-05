@@ -19,11 +19,15 @@ pub fn build(tx: EventTx) -> Result<TrayIcon> {
     menu.append(&settings_item).context("append settings")?;
     menu.append(&quit_item).context("append quit")?;
 
+    // The macOS menu bar needs a monochrome template image: AppKit tints it
+    // white on a dark menu bar and black on a light one. The Windows tray
+    // keeps the coloured app icon.
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(true)
         .with_tooltip("Typelessless")
         .with_icon(load_icon()?)
+        .with_icon_as_template(cfg!(target_os = "macos"))
         .build()
         .context("build tray")?;
 
@@ -42,7 +46,12 @@ pub fn build(tx: EventTx) -> Result<TrayIcon> {
 }
 
 fn load_icon() -> Result<Icon> {
-    let bytes = include_bytes!("../assets/tray-icon.png");
+    // The macOS asset is a transparent, monochrome glyph used as a template
+    // image. The Windows tray icon is the black rounded-square app mark.
+    #[cfg(target_os = "macos")]
+    let bytes: &[u8] = include_bytes!("../assets/tray-icon-template.png");
+    #[cfg(not(target_os = "macos"))]
+    let bytes: &[u8] = include_bytes!("../assets/tray-icon.png");
     let image = image::load_from_memory(bytes).context("decode tray icon")?;
     let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();

@@ -1,6 +1,6 @@
 [package]
 name = "typelessless"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "Voice-to-text dictation with GPUI Kit. F8 to record, paste at cursor."
 
@@ -55,9 +55,11 @@ features = [
     "Win32_System_Threading",
 ]
 
-# macOS Unicode text injection (CGEvent). gpui-pre-macos already uses 0.24.
+# macOS text injection (AX menu press + CGEvent). `elcapitan` enables
+# CGEvent::post_to_pid, which delivers the fallback Cmd+V to the target app
+# only. gpui-pre-macos already uses 0.24.
 [target.'cfg(target_os = "macos")'.dependencies]
-core-graphics = "0.24"
+core-graphics = { version = "0.24", features = ["elcapitan"] }
 
 # Embed the application icon / version info into the Windows exe.
 [target.'cfg(windows)'.build-dependencies]

@@ -49,6 +49,14 @@ extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn AXUIElementCreateApplication(pid: i32) -> *mut c_void;
+    fn AXUIElementCopyAttributeValue(
+        element: *mut c_void,
+        attribute: *const c_void,
+        value: *mut *mut c_void,
+    ) -> i32;
+    fn AXUIElementPerformAction(element: *mut c_void, action: *const c_void) -> i32;
+    fn AXUIElementSetMessagingTimeout(element: *mut c_void, timeout: f32) -> i32;
 }
 
 type Msg0 = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
@@ -502,10 +510,324 @@ unsafe fn pasteboard_change_count() -> isize {
     msg_isize(general_pasteboard(), b"changeCount\0")
 }
 
-/// Write `text` to the pasteboard and post a synthetic Cmd+V. Must run on the
-/// main thread (NSPasteboard is AppKit). The returned [`PasteCleanup`] restores
-/// the previous pasteboard contents once the target has read the paste.
-pub fn paste_text(text: &str) -> Result<PasteCleanup, String> {
+// ── Accessibility paste ──────────────────────────────────────────────────
+//
+// A synthetic Cmd+V is seen by the target app as a real key chord, so apps
+// that bind Cmd+V to something else, or that mishandle synthetic modifier
+// state, can react to it (opening a panel, triggering a custom command). The
+// target app's own Edit → Paste menu item is its paste command: press that
+// through the Accessibility API instead, and only fall back to Cmd+V when no
+// such item can be found. The fallback is posted to the target process only,
+// never to the global HID stream, so other apps' hotkeys never see it.
+
+const CF_UTF8: u32 = 0x0800_0100;
+/// `kCFNumberSInt32Type`
+const CF_SINT32: i32 = 3;
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFGetTypeID(cf: *const c_void) -> usize;
+    fn CFArrayGetTypeID() -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFBooleanGetTypeID() -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFArrayGetCount(array: *const c_void) -> isize;
+    fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+    fn CFStringCreateWithCString(
+        allocator: *const c_void,
+        c_str: *const c_char,
+        encoding: u32,
+    ) -> *const c_void;
+    fn CFStringGetCString(
+        string: *const c_void,
+        buffer: *mut c_char,
+        buffer_size: isize,
+        encoding: u32,
+    ) -> u8;
+    fn CFBooleanGetValue(boolean: *const c_void) -> u8;
+    fn CFNumberGetValue(number: *const c_void, the_type: i32, value: *mut c_void) -> u8;
+    fn CFRetain(cf: *const c_void) -> *const c_void;
+    fn CFRelease(cf: *const c_void);
+}
+
+/// The AX attribute names are `CFSTR` macros in the SDK, not exported symbols,
+/// so build the CFStrings from their documented values at runtime.
+struct AxAttributes {
+    menu_bar: *mut c_void,
+    children: *mut c_void,
+    role: *mut c_void,
+    title: *mut c_void,
+    enabled: *mut c_void,
+    cmd_char: *mut c_void,
+    cmd_modifiers: *mut c_void,
+    press: *mut c_void,
+}
+
+impl AxAttributes {
+    unsafe fn new() -> Self {
+        let make = |name: &std::ffi::CStr| {
+            CFStringCreateWithCString(ptr::null(), name.as_ptr(), CF_UTF8) as *mut c_void
+        };
+        Self {
+            menu_bar: make(c"AXMenuBar"),
+            children: make(c"AXChildren"),
+            role: make(c"AXRole"),
+            title: make(c"AXTitle"),
+            enabled: make(c"AXEnabled"),
+            cmd_char: make(c"AXMenuItemCmdChar"),
+            cmd_modifiers: make(c"AXMenuItemCmdModifiers"),
+            press: make(c"AXPress"),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        [
+            self.menu_bar,
+            self.children,
+            self.role,
+            self.title,
+            self.enabled,
+            self.cmd_char,
+            self.cmd_modifiers,
+            self.press,
+        ]
+        .iter()
+        .all(|value| !value.is_null())
+    }
+}
+
+impl Drop for AxAttributes {
+    fn drop(&mut self) {
+        unsafe {
+            for value in [
+                self.menu_bar,
+                self.children,
+                self.role,
+                self.title,
+                self.enabled,
+                self.cmd_char,
+                self.cmd_modifiers,
+                self.press,
+            ] {
+                if !value.is_null() {
+                    CFRelease(value);
+                }
+            }
+        }
+    }
+}
+
+struct PasteItem {
+    element: *mut c_void,
+    title_match: bool,
+}
+
+/// Copy an AX attribute. The caller owns the returned CFType.
+unsafe fn ax_copy(element: *mut c_void, attribute: *const c_void) -> Option<*mut c_void> {
+    let mut value: *mut c_void = ptr::null_mut();
+    let error = AXUIElementCopyAttributeValue(element, attribute, &mut value);
+    (error == 0 && !value.is_null()).then_some(value)
+}
+
+unsafe fn ax_string(element: *mut c_void, attribute: *const c_void) -> Option<String> {
+    let value = ax_copy(element, attribute)?;
+    let mut string = None;
+    if CFGetTypeID(value) == CFStringGetTypeID() {
+        let mut buffer = [0 as c_char; 512];
+        if CFStringGetCString(value, buffer.as_mut_ptr(), buffer.len() as isize, CF_UTF8) != 0 {
+            string = Some(
+                std::ffi::CStr::from_ptr(buffer.as_ptr())
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    CFRelease(value);
+    string
+}
+
+unsafe fn ax_bool(element: *mut c_void, attribute: *const c_void) -> Option<bool> {
+    let value = ax_copy(element, attribute)?;
+    let result = if CFGetTypeID(value) == CFBooleanGetTypeID() {
+        Some(CFBooleanGetValue(value) != 0)
+    } else {
+        None
+    };
+    CFRelease(value);
+    result
+}
+
+unsafe fn ax_i32(element: *mut c_void, attribute: *const c_void) -> Option<i32> {
+    let value = ax_copy(element, attribute)?;
+    let mut number = 0i32;
+    let result = if CFGetTypeID(value) == CFNumberGetTypeID()
+        && CFNumberGetValue(value, CF_SINT32, &mut number as *mut i32 as *mut c_void) != 0
+    {
+        Some(number)
+    } else {
+        None
+    };
+    CFRelease(value);
+    result
+}
+
+/// Retained child elements; each entry must be released by the caller.
+unsafe fn ax_children(element: *mut c_void, attributes: &AxAttributes) -> Vec<*mut c_void> {
+    let Some(children) = ax_copy(element, attributes.children) else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    if CFGetTypeID(children) == CFArrayGetTypeID() {
+        for index in 0..CFArrayGetCount(children) {
+            let child = CFArrayGetValueAtIndex(children, index) as *mut c_void;
+            if !child.is_null() {
+                result.push(CFRetain(child) as *mut c_void);
+            }
+        }
+    }
+    CFRelease(children);
+    result
+}
+
+/// Localized titles of the standard Paste command.
+fn is_paste_title(title: &str) -> bool {
+    matches!(
+        title.trim().to_lowercase().as_str(),
+        "paste"
+            | "粘贴"
+            | "粘貼"
+            | "貼上"
+            | "贴到"
+            | "貼到"
+            | "貼り付け"
+            | "ペースト"
+            | "붙여넣기"
+            | "붙여 넣기"
+            | "einfügen"
+            | "coller"
+            | "pegar"
+            | "incolla"
+            | "colar"
+            | "plakken"
+            | "wklej"
+            | "klistra in"
+            | "yapıştır"
+            | "вставить"
+            | "dán"
+            | "วาง"
+            | "tempel"
+    )
+}
+
+/// Depth-first search for an enabled menu item with the Command+V key
+/// equivalent (the item the menu system invokes for Cmd+V). A localized Paste
+/// title is preferred over an unknown one.
+unsafe fn find_paste_item(
+    element: *mut c_void,
+    depth: usize,
+    attributes: &AxAttributes,
+) -> Option<PasteItem> {
+    if depth > 6 {
+        return None;
+    }
+
+    let mut best = None;
+    if ax_string(element, attributes.role).as_deref() == Some("AXMenuItem")
+        && ax_bool(element, attributes.enabled).unwrap_or(true)
+        && ax_string(element, attributes.cmd_char).is_some_and(|key| key.eq_ignore_ascii_case("v"))
+        && ax_i32(element, attributes.cmd_modifiers) == Some(0)
+    {
+        let title_match =
+            ax_string(element, attributes.title).is_some_and(|title| is_paste_title(&title));
+        CFRetain(element);
+        best = Some(PasteItem {
+            element,
+            title_match,
+        });
+    }
+
+    for child in ax_children(element, attributes) {
+        if let Some(candidate) = find_paste_item(child, depth + 1, attributes) {
+            let replace = match &best {
+                None => true,
+                Some(current) => candidate.title_match && !current.title_match,
+            };
+            if replace {
+                if let Some(previous) = best.take() {
+                    CFRelease(previous.element);
+                }
+                best = Some(candidate);
+            } else {
+                CFRelease(candidate.element);
+            }
+        }
+        CFRelease(child);
+    }
+    best
+}
+
+struct PasteMenuResult {
+    pressed: bool,
+}
+
+unsafe fn press_paste_menu_item(pid: i32) -> PasteMenuResult {
+    let mut result = PasteMenuResult { pressed: false };
+    if pid <= 0 {
+        return result;
+    }
+    let app = AXUIElementCreateApplication(pid);
+    if app.is_null() {
+        return result;
+    }
+    // Keep an unresponsive target from blocking the call for the default AX
+    // timeout (the paste runs on the main thread).
+    let _ = AXUIElementSetMessagingTimeout(app, 0.5);
+    let attributes = AxAttributes::new();
+    if !attributes.valid() {
+        CFRelease(app);
+        return result;
+    }
+    if let Some(menu_bar) = ax_copy(app, attributes.menu_bar) {
+        if let Some(item) = find_paste_item(menu_bar, 0, &attributes) {
+            result.pressed = AXUIElementPerformAction(item.element, attributes.press) == 0;
+            log::debug!(
+                "[paste] AX paste item: title_match={}, pressed={}",
+                item.title_match,
+                result.pressed
+            );
+            CFRelease(item.element);
+        }
+        CFRelease(menu_bar);
+    }
+    CFRelease(app);
+    result
+}
+
+/// True when no physical modifier key is down. macOS merges physically held
+/// modifiers into posted events, so pasting while e.g. Option is still held
+/// turns Cmd+V into Cmd+Option+V and can fire a different app shortcut.
+pub fn modifiers_released() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceFlagsState(state_id: i32) -> u64;
+    }
+
+    const MODIFIER_MASK: u64 = 0x0002_0000 // Shift
+        | 0x0004_0000 // Control
+        | 0x0008_0000 // Option
+        | 0x0010_0000 // Command
+        | 0x0080_0000; // Fn
+    unsafe {
+        CGEventSourceFlagsState(1 /* HIDSystemState */) & MODIFIER_MASK == 0
+    }
+}
+
+/// Write `text` to the pasteboard, then press the target app's Paste menu item
+/// through Accessibility, falling back to a process-targeted Cmd+V. Must run
+/// on the main thread (NSPasteboard is AppKit). The returned [`PasteCleanup`]
+/// restores the previous pasteboard contents once the target has read the
+/// paste.
+pub fn paste_text(text: &str, target_pid: i32) -> Result<PasteCleanup, String> {
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
@@ -527,29 +849,6 @@ pub fn paste_text(text: &str) -> Result<PasteCleanup, String> {
         );
     }
 
-    // Build the key events before touching the clipboard, so a failure here
-    // leaves the pasteboard alone.
-    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
-        .map_err(|_| "Failed to create CGEventSource".to_string())?;
-
-    const KEY_V: u16 = 9;
-    const KEY_COMMAND: u16 = 55;
-
-    let command_down = CGEvent::new_keyboard_event(source.clone(), KEY_COMMAND, true)
-        .map_err(|_| "Failed to create key down event".to_string())?;
-    command_down.set_flags(CGEventFlags::CGEventFlagCommand);
-
-    let v_down = CGEvent::new_keyboard_event(source.clone(), KEY_V, true)
-        .map_err(|_| "Failed to create key down event".to_string())?;
-    v_down.set_flags(CGEventFlags::CGEventFlagCommand);
-
-    let v_up = CGEvent::new_keyboard_event(source.clone(), KEY_V, false)
-        .map_err(|_| "Failed to create key up event".to_string())?;
-    v_up.set_flags(CGEventFlags::CGEventFlagCommand);
-
-    let command_up = CGEvent::new_keyboard_event(source, KEY_COMMAND, false)
-        .map_err(|_| "Failed to create key up event".to_string())?;
-
     let (snapshot, change_count) = unsafe {
         with_autorelease_pool(|| {
             let snapshot = capture_pasteboard();
@@ -564,13 +863,63 @@ pub fn paste_text(text: &str) -> Result<PasteCleanup, String> {
         })
     }?;
 
-    command_down.post(CGEventTapLocation::HID);
-    v_down.post(CGEventTapLocation::HID);
-    v_up.post(CGEventTapLocation::HID);
-    command_up.post(CGEventTapLocation::HID);
+    let menu = unsafe { press_paste_menu_item(target_pid) };
+    if !menu.pressed {
+        // The menu item was unavailable: post Cmd+V to the target process only.
+        // Posting at the HID tap makes every app and global hotkey see the
+        // chord, which is what triggered unrelated shortcuts before. A private
+        // source keeps the physical keyboard state out of the chord.
+        let build_events = || -> Result<(CGEvent, CGEvent, CGEvent, CGEvent), String> {
+            let source = CGEventSource::new(CGEventSourceStateID::Private)
+                .map_err(|_| "Failed to create CGEventSource".to_string())?;
+            const KEY_COMMAND: u16 = 55;
+            const KEY_V: u16 = 9; // kVK_ANSI_V
+
+            let command_down = CGEvent::new_keyboard_event(source.clone(), KEY_COMMAND, true)
+                .map_err(|_| "Failed to create key down event".to_string())?;
+            command_down.set_flags(CGEventFlags::CGEventFlagCommand);
+
+            let v_down = CGEvent::new_keyboard_event(source.clone(), KEY_V, true)
+                .map_err(|_| "Failed to create key down event".to_string())?;
+            v_down.set_flags(CGEventFlags::CGEventFlagCommand);
+
+            let v_up = CGEvent::new_keyboard_event(source.clone(), KEY_V, false)
+                .map_err(|_| "Failed to create key up event".to_string())?;
+            v_up.set_flags(CGEventFlags::CGEventFlagCommand);
+
+            let command_up = CGEvent::new_keyboard_event(source, KEY_COMMAND, false)
+                .map_err(|_| "Failed to create key up event".to_string())?;
+            Ok((command_down, v_down, v_up, command_up))
+        };
+
+        let (command_down, v_down, v_up, command_up) = match build_events() {
+            Ok(events) => events,
+            Err(error) => {
+                // Don't leave the transcript on the clipboard if the fallback
+                // could not even be built.
+                unsafe {
+                    with_autorelease_pool(|| restore_pasteboard(&snapshot));
+                }
+                return Err(error);
+            }
+        };
+
+        let post = |event: &CGEvent| {
+            if target_pid > 0 {
+                event.post_to_pid(target_pid);
+            } else {
+                event.post(CGEventTapLocation::HID);
+            }
+        };
+        post(&command_down);
+        post(&v_down);
+        post(&v_up);
+        post(&command_up);
+        log::debug!("[paste] (clipboard) cmd+v posted to pid {target_pid}");
+    }
 
     log::debug!(
-        "[paste] (clipboard) cmd+v posted in {}ms",
+        "[paste] (clipboard) done in {}ms",
         started.elapsed().as_millis()
     );
     Ok(PasteCleanup {

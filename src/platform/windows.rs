@@ -375,7 +375,7 @@ pub fn activate_pid(pid: i32) {
 /// Windows injects Unicode with SendInput and has nothing to restore.
 pub struct PasteCleanup;
 
-pub fn paste_text(text: &str) -> Result<PasteCleanup, String> {
+pub fn paste_text(text: &str, _target_pid: i32) -> Result<PasteCleanup, String> {
     use enigo::{Enigo, Keyboard, Settings};
 
     let started = std::time::Instant::now();
@@ -402,3 +402,9 @@ pub fn paste_text(text: &str) -> Result<PasteCleanup, String> {
 }
 
 pub fn finish_paste(_cleanup: PasteCleanup) {}
+
+/// Windows injects Unicode text rather than a shortcut chord, so physically
+/// held modifiers do not affect the paste.
+pub fn modifiers_released() -> bool {
+    true
+}

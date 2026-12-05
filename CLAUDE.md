@@ -53,7 +53,8 @@ src/hotkey.rs      HotkeyRuntime: configurable main shortcut + temporary Escape
 src/hud.rs         GPUI pill HUD: loading dots / waveform / Thinking + progress.
 src/settings.rs    GPUI Kit settings: device, key, model, language, system
                    prompt, shortcut assign/default, save.
-src/tray.rs        tray-icon menu (Settings/Quit) and bundled PNG icon.
+src/tray.rs        tray-icon menu (Settings/Quit); macOS uses the transparent
+                   template PNG, Windows the black app icon.
 ```
 
 ## Data flow
@@ -131,15 +132,21 @@ Esc / ✕
   `api_key`, `model`, `system_prompt`. The Tauri build's file lives at
   `~/typelessless/config.json` and is read by the GPUI app too.
 - **Paste path**: Windows uses `enigo.text` (SendInput `KEYEVENTF_UNICODE`).
-  macOS writes the text to the general pasteboard and posts a synthetic Cmd+V,
-  then restores the previous pasteboard contents (skipping the restore if the
-  change count moved). Chromium/Electron ignores the Unicode string on synthetic
-  key events — Apple documents that frameworks may derive text from the virtual
-  keycode instead — so `CGEvent::set_string` silently does nothing in those
-  apps. NSPasteboard is AppKit and must run on the main thread, so the dictation
-  flow calls `paste_text` on the GPUI foreground executor and restores the
-  pasteboard in `finish_paste` after a background timer (never a main-thread
-  sleep).
+  macOS writes the text to the general pasteboard, then presses the target
+  app's Edit → Paste menu item through the Accessibility API (found by its
+  Command+V key equivalent, preferring a localized "Paste" title). A synthetic
+  Cmd+V is only the fallback; it is posted with `CGEventPostToPid` (never the
+  HID tap) and a private event source, so other apps and global hotkeys never
+  see it. The dictation flow waits until physical modifiers are released
+  before pasting, because macOS merges held modifiers into synthetic events
+  and a leftover Option/Control turns Cmd+V into a different app shortcut.
+  The previous pasteboard contents are restored by `finish_paste` after an
+  800 ms background timer (skipping the restore if the change count moved).
+  Chromium/Electron ignores a Unicode string on synthetic key events — Apple
+  documents that frameworks may derive text from the virtual keycode instead
+  — so `CGEvent::set_string` silently does nothing there. NSPasteboard is
+  AppKit and must run on the main thread, so the dictation flow calls
+  `paste_text` on the GPUI foreground executor (never a main-thread sleep).
 - **CI**: `.github/workflows/ci.yml` runs `cargo fmt --check` on Ubuntu and
   `cargo clippy --all-targets -- -D warnings` + `cargo test` on Windows and
   macOS. The macOS job is a compile check; runtime behavior is not exercised

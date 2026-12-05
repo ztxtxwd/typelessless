@@ -331,12 +331,24 @@ impl Dictation {
                         "[paste] frontmost pid after focus restore: {} (target {pid})",
                         platform::get_frontmost_pid()
                     );
-                    let result = match platform::paste_text(&text) {
+                    // macOS merges physically held modifiers into synthetic
+                    // key events, which turns Cmd+V into a different chord and
+                    // can fire another shortcut in the target app. Wait for
+                    // the stop shortcut's keys to come up before pasting.
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_millis(700);
+                    while !platform::modifiers_released() && std::time::Instant::now() < deadline {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(20))
+                            .await;
+                    }
+                    let result = match platform::paste_text(&text, pid) {
                         Ok(cleanup) => {
-                            // Give the target time to read the clipboard
-                            // before the previous contents go back.
+                            // Give the target time to read the clipboard before
+                            // the previous contents go back; some Electron apps
+                            // and terminals read it lazily.
                             cx.background_executor()
-                                .timer(std::time::Duration::from_millis(300))
+                                .timer(std::time::Duration::from_millis(800))
                                 .await;
                             platform::finish_paste(cleanup);
                             Ok(())
